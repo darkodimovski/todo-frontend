@@ -28,7 +28,8 @@ const PAGES = [
   { path: "/calendar", label: "Calendar", access: "all", element: <Calendar /> },
   { path: "/projects", label: "Projects", access: "bo", element: <Projects /> },
   { path: "/timeline", label: "Timeline", access: "bo", element: <Timeline /> },
-  { path: "/kanban", label: "Kanban", access: "manager", element: <Kanban /> },
+  // not in the menu (not used); still opens at /kanban
+  { path: "/kanban", label: "Kanban", access: "manager", element: <Kanban />, hidden: true },
   { path: "/recurring", label: "Recurring", access: "manager", element: <Recurring /> },
   { path: "/report", label: "Report", access: "manager", element: <Report /> },
   { path: "/users", label: "Users", access: "manager", element: <Users /> },

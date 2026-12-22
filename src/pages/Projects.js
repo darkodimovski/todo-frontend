@@ -6,11 +6,28 @@ import TemplatesModal, { saveProjectAsTemplate } from "../components/ProjectTemp
 
 const API_URL = process.env.REACT_APP_API_URL || "http://localhost:1337";
 
+const PROJECT_DOT = { Todo: "bg-red-500", "In-Progress": "bg-blue-500", Done: "bg-green-500" };
+const TODO_DOT = {
+  todo: "bg-red-500",
+  "in-progress": "bg-blue-500",
+  review: "bg-yellow-500",
+  done: "bg-green-500",
+};
+const TODO_ORDER = { review: 0, todo: 1, "in-progress": 2, done: 3 };
+const PROJECT_ORDER = { "In-Progress": 0, Todo: 1, Done: 2 };
+
+const shortDate = (iso) => {
+  if (!iso) return "–";
+  const [, m, d] = String(iso).split("-");
+  return `${Number(d)}.${Number(m)}.`;
+};
+
 export default function Projects() {
   const { role, token } = useContext(AuthContext);
   const isSuperAdmin = role?.toLowerCase() === "backoffice manager";
   const [statusFilter, setStatusFilter] = useState("All");
   const [clientFilter, setClientFilter] = useState("All");
+  const [search, setSearch] = useState("");
   const [projects, setProjects] = useState([]);
   const [clients, setClients] = useState([]);
   const [todos, setTodos] = useState([]);
@@ -187,22 +204,30 @@ export default function Projects() {
     }
   };
 
-  const getStatusColor = (position) => {
-    switch (position) {
-      case "Done":
-        return "bg-green-100 hover:bg-green-200";
-      case "In-Progress":
-        return "bg-blue-100 hover:bg-blue-200";
-      case "Todo":
-        return "bg-red-100 hover:bg-red-200";
-      default:
-        return "bg-gray-100 hover:bg-gray-200";
-    }
-  };
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Zagreb" }).format(new Date());
+
+  const visibleProjects = projects
+    .filter((proj) => {
+      const matchesStatus = statusFilter === "All" || proj.position === statusFilter;
+      const clientIds = proj.clients?.map((c) => c.documentId) || [];
+      const matchesClient = clientFilter === "All" || clientIds.includes(clientFilter);
+      const q = search.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        proj.name?.toLowerCase().includes(q) ||
+        proj.description?.toLowerCase().includes(q) ||
+        proj.clients?.some((c) => c.Client?.toLowerCase().includes(q));
+      return matchesStatus && matchesClient && matchesSearch;
+    })
+    .sort(
+      (a, b) =>
+        (PROJECT_ORDER[a.position] ?? 9) - (PROJECT_ORDER[b.position] ?? 9) ||
+        String(a.endDate || "9999").localeCompare(String(b.endDate || "9999"))
+    );
 
   return (
     <div className="py-2 sm:p-6">
-      <div className="mb-4 flex flex-wrap gap-4 items-center">
+      <div className="mb-4 flex flex-wrap gap-2 sm:gap-3 items-center">
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
@@ -226,6 +251,13 @@ export default function Projects() {
             </option>
           ))}
         </select>
+
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search projects or clients"
+          className="p-2 border rounded flex-1 min-w-[10rem]"
+        />
 
         {isSuperAdmin && (
           <>
@@ -269,85 +301,139 @@ export default function Projects() {
         onCreated={fetchAllData}
       />
 
-      <ul className="space-y-2">
-        {projects
-          .filter((proj) => {
-            const matchesStatus = statusFilter === "All" || proj.position === statusFilter;
-            const clientIds = proj.clients?.map((c) => c.documentId) || [];
-            const matchesClient = clientFilter === "All" || clientIds.includes(clientFilter);
-            return matchesStatus && matchesClient;
-          })
-          .map((proj) => {
+      {visibleProjects.length === 0 && (
+        <div className="text-sm text-gray-500 border rounded bg-white p-4 text-center">
+          No projects match these filters.
+        </div>
+      )}
+
+      {visibleProjects.length > 0 && (
+        <ul className="border rounded bg-white divide-y overflow-hidden">
+          {visibleProjects.map((proj) => {
             const projectTodos = todos.filter((todo) => todo.project?.id === proj.id);
-            const statusCount = projectTodos.reduce((acc, todo) => {
-              acc[todo.position] = (acc[todo.position] || 0) + 1;
-              return acc;
-            }, {});
+            const count = (pos) => projectTodos.filter((t) => t.position === pos).length;
+            const done = count("done");
+            const review = count("review");
+            const total = projectTodos.length;
+            const pct = total ? Math.round((done / total) * 100) : 0;
+            const late = projectTodos.filter(
+              (t) => !["done", "review"].includes(t.position) && t.dueDate && t.dueDate < today
+            ).length;
+            const clientNames = proj.clients?.map((c) => c.Client) || [];
+            const clientSummary = !clientNames.length
+              ? "No clients"
+              : clientNames.length <= 2
+              ? clientNames.join(", ")
+              : `${clientNames.slice(0, 2).join(", ")} +${clientNames.length - 2}`;
+            const open = expandedProject === proj.id;
+            const sortedTodos = [...projectTodos].sort(
+              (a, b) =>
+                (TODO_ORDER[a.position] ?? 9) - (TODO_ORDER[b.position] ?? 9) ||
+                String(a.dueDate || "9999").localeCompare(String(b.dueDate || "9999"))
+            );
 
             return (
-              <li
-                key={proj.documentId}
-                className={`border p-4 rounded shadow cursor-pointer transition ${getStatusColor(
-                  proj.position
-                )}`}
-              >
-                <div className="flex justify-between items-center">
-                  <div>
-                    <h3 className="font-bold text-lg">{proj.name}</h3>
-                    <p className="text-sm text-gray-600">{proj.description}</p>
-                    <p className="text-sm text-gray-800 mt-1">
-                      Clients: {proj.clients?.map((c) => c.Client).join(", ") || "N/A"}
-                    </p>
-                    <p className="text-sm text-gray-800">
-                      Start: {proj.startDate} - End: {proj.endDate}
-                    </p>
-                    <p className="text-sm mt-1">
-                      📝 Todos: {projectTodos.length} | ✅ Done: {statusCount["done"] || 0} | 🔄 In
-                      Progress: {statusCount["in-progress"] || 0} | 🔍 Review: {statusCount["review"] || 0} | 📌 Todo:{" "}
-                      {statusCount["todo"] || 0}
-                    </p>
-                    <button
-                      className="text-sm text-blue-600 underline mt-2"
-                      onClick={() => setExpandedProject(expandedProject === proj.id ? null : proj.id)}
-                    >
-                      {expandedProject === proj.id ? "Hide Todos" : "Show Todos"}
-                    </button>
+              <li key={proj.documentId} className={open ? "bg-gray-50" : ""}>
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setExpandedProject(open ? null : proj.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setExpandedProject(open ? null : proj.id);
+                    }
+                  }}
+                  className="flex items-center gap-3 px-3 py-2.5 cursor-pointer hover:bg-gray-50"
+                >
+                  <span
+                    className={`shrink-0 w-2.5 h-2.5 rounded-full ${PROJECT_DOT[proj.position] || "bg-gray-400"}`}
+                    title={proj.position}
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-medium truncate">{proj.name}</div>
+                    <div className="text-xs text-gray-500 truncate">{clientSummary}</div>
+                  </div>
 
-                    {expandedProject === proj.id && (
-                      <ul className="mt-2 text-sm text-gray-700 list-disc list-inside">
-                        {projectTodos.map((todo) => (
-                          <li key={todo.id}>
-                            <strong>{todo.title}</strong> - {todo.position} (Due: {todo.dueDate})
-                          </li>
-                        ))}
+                  <div className="hidden sm:flex items-center gap-3 shrink-0 text-xs">
+                    {review > 0 && <span className="text-yellow-800 font-semibold">🔍 {review}</span>}
+                    {late > 0 && <span className="text-red-600 font-semibold">Late {late}</span>}
+                  </div>
+
+                  <div className="shrink-0 w-24 sm:w-32" title={`${done} of ${total} ToDos done`}>
+                    <div className="h-1.5 rounded bg-gray-200 overflow-hidden">
+                      <div className="h-full bg-green-500" style={{ width: `${pct}%` }} />
+                    </div>
+                    <div className="text-xs text-gray-500 mt-0.5 text-right">
+                      {done}/{total} done
+                    </div>
+                  </div>
+
+                  <span className="text-xs text-gray-500 shrink-0 w-16 text-right hidden sm:inline">
+                    {shortDate(proj.endDate)}
+                  </span>
+                  <span className="text-gray-400 text-xs shrink-0 w-3">{open ? "▲" : "▼"}</span>
+                </div>
+
+                {open && (
+                  <div className="px-3 pb-3 pl-8 space-y-2 text-sm">
+                    {proj.description && (
+                      <div className="text-gray-700 whitespace-pre-line break-words">{proj.description}</div>
+                    )}
+                    <div className="text-xs text-gray-500">
+                      {proj.startDate || "?"} → {proj.endDate || "?"} · {total} ToDos · {done} done · {review} in review
+                      {late > 0 && <span className="text-red-600 font-semibold"> · {late} late</span>}
+                    </div>
+                    {clientNames.length > 0 && (
+                      <div className="text-xs text-gray-700">
+                        <strong>Clients ({clientNames.length}):</strong> {clientNames.join(", ")}
+                      </div>
+                    )}
+
+                    {sortedTodos.length > 0 && (
+                      <ul className="border rounded bg-white divide-y">
+                        {sortedTodos.map((todo) => {
+                          const isLate =
+                            !["done", "review"].includes(todo.position) && todo.dueDate && todo.dueDate < today;
+                          return (
+                            <li key={todo.id} className="flex items-center gap-2 px-2 py-1.5 text-xs">
+                              <span className={`shrink-0 w-2 h-2 rounded-full ${TODO_DOT[todo.position] || TODO_DOT.todo}`} />
+                              <span className="flex-1 min-w-0 truncate">{todo.title}</span>
+                              <span className="text-gray-500 truncate max-w-[30%]">
+                                {todo.assignee?.username || "Unassigned"}
+                              </span>
+                              <span className={`shrink-0 w-14 text-right ${isLate ? "text-red-600 font-semibold" : "text-gray-500"}`}>
+                                {shortDate(todo.dueDate)}
+                              </span>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
 
                     {isSuperAdmin && (
-                      <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2">
-                        <button onClick={() => handleEdit(proj)} className="text-blue-600 text-sm underline">
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1">
+                        <button onClick={() => handleEdit(proj)} className="text-blue-600 text-sm font-medium">
                           Edit
                         </button>
-                        <button onClick={() => handleClone(proj)} className="text-yellow-600 text-sm underline">
+                        <button onClick={() => handleClone(proj)} className="text-yellow-600 text-sm">
                           Clone
                         </button>
-                        <button onClick={() => handleSaveAsTemplate(proj)} className="text-gray-600 text-sm underline">
+                        <button onClick={() => handleSaveAsTemplate(proj)} className="text-gray-600 text-sm">
                           Save as template
                         </button>
-                        <button
-                          onClick={() => handleDelete(proj.documentId)}
-                          className="text-red-600 text-sm underline"
-                        >
+                        <button onClick={() => handleDelete(proj.documentId)} className="text-red-600 text-sm ml-auto">
                           Delete
                         </button>
                       </div>
                     )}
                   </div>
-                </div>
+                )}
               </li>
             );
           })}
-      </ul>
+        </ul>
+      )}
 
       {modalOpen && (
         <div className="fixed inset-0 bg-black bg-opacity-40 z-50 flex justify-center items-start sm:items-center p-3 sm:p-6 overflow-y-auto">

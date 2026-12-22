@@ -18,6 +18,15 @@ const SCOPES = [
   { key: "review", label: "In review" },
 ];
 
+const STATUS_ORDER = { review: 0, todo: 1, "in-progress": 2, done: 3 };
+const STATUS_LABEL = { todo: "To do", "in-progress": "In progress", review: "In review", done: "Done" };
+const STATUS_DOT = {
+  todo: "bg-red-500",
+  "in-progress": "bg-blue-500",
+  review: "bg-yellow-500",
+  done: "bg-green-500",
+};
+
 const isoToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Zagreb" }).format(new Date());
 
 const readScope = () => {
@@ -56,7 +65,10 @@ export default function Todos() {
   const [approving, setApproving] = useState(null); // ToDo in the "Approve" dialog
 
   const [currentPage, setCurrentPage] = useState(1);
-  const ITEMS_PER_PAGE = 10;
+  const ITEMS_PER_PAGE = 25;
+  const [expanded, setExpanded] = useState({}); // todo id -> details open
+  const [historyOpen, setHistoryOpen] = useState({}); // todo id -> full history shown
+  const toggleExpanded = (id) => setExpanded((e) => ({ ...e, [id]: !e[id] }));
   const [showDone, setShowDone] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [searchParams] = useSearchParams();
@@ -102,7 +114,6 @@ export default function Todos() {
   const fetchData = useCallback(async () => {
     try {
       const [todosRes, projectsRes] = await Promise.all([getTodos(), getProjects()]);
-      console.log("todos from API:", todosRes.data?.data?.length, todosRes.data?.data?.map(t => ({ id: t.id, title: t.title, position: t.position })));
       setTodos(todosRes.data?.data || []);
       setProjects(projectsRes.data?.data || []);
     } catch {
@@ -440,19 +451,6 @@ ${note}` : note,
     }
   };
 
-  const getTodoColor = (position) => {
-    switch (position) {
-      case "done":
-        return "bg-green-50";
-      case "in-progress":
-        return "bg-blue-50";
-      case "review":
-        return "bg-yellow-50";
-      default:
-        return "bg-red-50";
-    }
-  };
-
   const loadImageAsDataUrl = (src) =>
     new Promise((resolve, reject) => {
       const img = new Image();
@@ -602,10 +600,26 @@ ${note}` : note,
       );
     })
     .sort((a, b) => {
-      if (a.position === "done" && b.position !== "done") return 1;
-      if (a.position !== "done" && b.position === "done") return -1;
-      return 0;
+      const byStatus = (STATUS_ORDER[a.position] ?? 9) - (STATUS_ORDER[b.position] ?? 9);
+      if (byStatus) return byStatus;
+      // earliest due first (no due date last); done: newest first
+      const da = a.dueDate || "9999-12-31";
+      const db = b.dueDate || "9999-12-31";
+      return a.position === "done" ? db.localeCompare(da) : da.localeCompare(db);
     });
+
+  /** Short, coloured due-date label for the compact row. */
+  const dueInfo = (todo) => {
+    if (!todo.dueDate) return { label: "No due date", className: "text-gray-400" };
+    const days = Math.round((new Date(`${todo.dueDate}T00:00:00Z`) - new Date(`${today}T00:00:00Z`)) / 86400000);
+    const [, m, d] = todo.dueDate.split("-");
+    const short = `${Number(d)}.${Number(m)}.`;
+    if (["done", "review"].includes(todo.position)) return { label: short, className: "text-gray-400" };
+    if (days < 0) return { label: `Late ${-days}d`, className: "text-red-600 font-semibold" };
+    if (days === 0) return { label: "Today", className: "text-yellow-800 font-semibold" };
+    if (days === 1) return { label: "Tomorrow", className: "text-gray-700 font-medium" };
+    return { label: short, className: "text-gray-500" };
+  };
 
   const activeFilterCount = [
     filters.position !== "All",
@@ -643,7 +657,7 @@ ${note}` : note,
         <div className="flex flex-wrap gap-2">
           <button
             onClick={() => setFiltersOpen((prev) => !prev)}
-            className="sm:hidden bg-gray-200 text-gray-800 px-3 py-2 rounded hover:bg-gray-300 text-sm"
+            className="bg-gray-200 text-gray-800 px-3 sm:px-4 py-2 rounded hover:bg-gray-300 text-sm sm:text-base"
           >
             {filtersOpen ? "Hide Filters" : "Filters"}
             {activeFilterCount > 0 && ` (${activeFilterCount})`}
@@ -685,11 +699,11 @@ ${note}` : note,
         ))}
       </div>
 
-      <div className="sm:sticky top-0 bg-gray-50 z-10 sm:pt-2 pb-2 sm:pb-4">
+      <div className="pb-2">
         <div
           className={`${
             filtersOpen ? "grid" : "hidden"
-          } sm:grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-4 sm:mb-6`}
+          } grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-2`}
         >
           <select
             name="position"
@@ -758,145 +772,207 @@ ${note}` : note,
         </div>
       </div>
 
-      {["todo", "in-progress", "review", "done"].map((status) => {
+      {filteredTodos.length === 0 && (
+        <div className="text-sm text-gray-500 border rounded bg-white p-4 text-center">
+          No ToDos here. Try another tab or clear the filters.
+        </div>
+      )}
+
+      {["review", "todo", "in-progress", "done"].map((status) => {
         const sectionTodos = paginatedTodos.filter((t) => t.position === status);
 
         if (!sectionTodos.length) return null;
 
         return (
-          <div key={status} className="mb-6">
-            <h3 className="text-lg font-bold capitalize mb-2">{status === "review" ? "In review" : status}</h3>
+          <div key={status} className="mb-5">
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-gray-500 mb-1.5 flex items-center gap-2">
+              <span className={`inline-block w-2.5 h-2.5 rounded-full ${STATUS_DOT[status]}`} />
+              {STATUS_LABEL[status]}
+              <span className="font-normal">({sectionTodos.length})</span>
+            </h3>
 
-            <ul className="space-y-2">
-              {sectionTodos.map((todo) => (
-                <li
-                  key={todo.id}
-                  className={`group border p-3 rounded ${getTodoColor(
-                    todo.position
-                  )} transition hover:shadow-md`}
-                >
-                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 sm:gap-4">
-                    <div className="flex-1 min-w-0">
-                      <div className="font-bold break-words">{todo.title}</div>
+            <ul className="border rounded bg-white divide-y overflow-hidden">
+              {sectionTodos.map((todo) => {
+                const open = !!expanded[todo.id];
+                const due = dueInfo(todo);
+                const history = String(todo.descriptionHistory || "").trim();
+                const historyLines = history ? history.split("\n").filter(Boolean) : [];
+                const showAllHistory = !!historyOpen[todo.id];
+                const canTake =
+                  !readOnly && !["done", "review"].includes(todo.position) && todo.assignee?.id !== currentUser?.id;
 
-                      <div className="text-sm text-gray-600 whitespace-pre-line break-words">
-                        {todo.description}
+                return (
+                  <li key={todo.id} className={open ? "bg-gray-50" : ""}>
+                    {/* compact row: click to open */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => toggleExpanded(todo.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          toggleExpanded(todo.id);
+                        }
+                      }}
+                      className="flex items-center gap-3 px-3 py-2.5 cursor-pointer hover:bg-gray-50"
+                    >
+                      <span
+                        className={`shrink-0 w-2.5 h-2.5 rounded-full ${STATUS_DOT[todo.position] || STATUS_DOT.todo}`}
+                        title={STATUS_LABEL[todo.position]}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="font-medium truncate">{todo.title}</div>
+                        <div className="text-xs text-gray-500 truncate">
+                          {todo.project?.name || "No project"} · {todo.assignee?.username || "Unassigned"}
+                          {todo.photos?.length > 0 && <span> · 📷 {todo.photos.length}</span>}
+                          {historyLines.length > 0 && <span> · 💬 {historyLines.length}</span>}
+                        </div>
                       </div>
 
-                      <div className="font-bold text-xs text-gray-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span>
-                          Project: {todo.project?.name || "N/A"} | Assignee:{" "}
-                          {todo.assignee?.username || "N/A"}
-                        </span>
-                        {!readOnly && !["done", "review"].includes(todo.position) && todo.assignee?.id !== currentUser?.id && (
+                      {isManager && todo.position === "review" && (
+                        <div className="hidden sm:flex gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
-                            onClick={() => takeOver(todo)}
-                            className="font-semibold text-blue-600 border border-blue-300 rounded px-2 py-0.5 hover:bg-blue-50"
-                            title="Assign this ToDo to yourself"
+                            onClick={() => setApproving(todo)}
+                            className="text-xs font-semibold bg-green-600 text-white rounded px-2 py-1 hover:bg-green-700"
                           >
-                            ✋ Take it
+                            ✓ Approve
                           </button>
-                        )}
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() => reviewTodo(todo, false)}
+                            className="text-xs font-semibold text-red-600 border border-red-300 rounded px-2 py-1 hover:bg-red-50"
+                          >
+                            ↩ Return
+                          </button>
+                        </div>
+                      )}
 
-                      <div className="mt-1 flex flex-wrap items-center gap-2">
-                        <span className={getStatusBadge(todo.position)}>
-                          {todo.position === "review" ? "in review" : todo.position}
+                      {todo.position === "done" && todo.checkedBy && (
+                        <span className="hidden sm:inline text-xs text-green-800 shrink-0" title={`Checked by ${todo.checkedBy}`}>
+                          ✔ checked
                         </span>
-                        <span className="text-xs text-gray-400">Due: {todo.dueDate || "N/A"}</span>
+                      )}
+
+                      <span className={`text-xs shrink-0 w-20 text-right ${due.className}`}>{due.label}</span>
+                      <span className="text-gray-400 text-xs shrink-0 w-3">{open ? "▲" : "▼"}</span>
+                    </div>
+
+                    {/* details */}
+                    {open && (
+                      <div className="px-3 pb-3 pl-8 space-y-2 text-sm">
+                        {todo.description && (
+                          <div className="text-gray-700 whitespace-pre-line break-words">{todo.description}</div>
+                        )}
+
+                        <div className="text-xs text-gray-500 flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span className={getStatusBadge(todo.position)}>{STATUS_LABEL[todo.position]}</span>
+                          <span>Due: {todo.dueDate || "N/A"}</span>
+                          {canTake && (
+                            <button
+                              type="button"
+                              onClick={() => takeOver(todo)}
+                              className="font-semibold text-blue-600 border border-blue-300 rounded px-2 py-0.5 hover:bg-blue-50"
+                              title="Assign this ToDo to yourself"
+                            >
+                              ✋ Take it
+                            </button>
+                          )}
+                        </div>
+
                         {isManager && todo.position === "review" && (
-                          <>
+                          <div className="flex sm:hidden gap-2">
                             <button
                               type="button"
                               onClick={() => setApproving(todo)}
-                              className="text-xs font-semibold bg-green-600 text-white rounded px-2 py-1 hover:bg-green-700"
+                              className="text-xs font-semibold bg-green-600 text-white rounded px-3 py-1.5 hover:bg-green-700"
                             >
                               ✓ Approve
                             </button>
                             <button
                               type="button"
                               onClick={() => reviewTodo(todo, false)}
-                              className="text-xs font-semibold text-red-600 border border-red-300 rounded px-2 py-1 hover:bg-red-50"
+                              className="text-xs font-semibold text-red-600 border border-red-300 rounded px-3 py-1.5 hover:bg-red-50"
                             >
                               ↩ Return
                             </button>
-                          </>
+                          </div>
                         )}
-                      </div>
 
-                      {isManager && (
-                        <div className="mt-2">
+                        {isManager && (
                           <HoursInput
                             value={estimates[todo.documentId] ?? null}
                             onSave={(h) => saveEstimate(todo.documentId, h)}
                           />
-                        </div>
-                      )}
+                        )}
 
-                      {todo.position === "done" && todo.checkedBy && (
-                        <div className="mt-2 border border-green-300 bg-green-50 text-green-800 p-2 rounded text-xs">
-                          <strong>✔ Checked by manager:</strong> {todo.checkedBy}
-                          {todo.checkedAt && <span> · {new Date(todo.checkedAt).toLocaleString()}</span>}
-                          {todo.checkNote && <div className="mt-1 whitespace-pre-line break-words">{todo.checkNote}</div>}
-                        </div>
-                      )}
+                        {todo.position === "done" && todo.checkedBy && (
+                          <div className="border border-green-300 bg-green-50 text-green-800 p-2 rounded text-xs">
+                            <strong>✔ Checked by manager:</strong> {todo.checkedBy}
+                            {todo.checkedAt && <span> · {new Date(todo.checkedAt).toLocaleString()}</span>}
+                            {todo.checkNote && <div className="mt-1 whitespace-pre-line break-words">{todo.checkNote}</div>}
+                          </div>
+                        )}
 
-                      {todo.descriptionHistory && (
-                        <div className="mt-2 bg-gray-100 p-2 rounded text-xs whitespace-pre-line">
-                          <strong>Description History:</strong>
-                          <br />
-                          {todo.descriptionHistory}
-                        </div>
-                      )}
+                        {historyLines.length > 0 && (
+                          <div className="bg-gray-100 p-2 rounded text-xs">
+                            <div className="flex justify-between items-center gap-2 mb-1">
+                              <strong>History</strong>
+                              {historyLines.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setHistoryOpen((h) => ({ ...h, [todo.id]: !h[todo.id] }))}
+                                  className="text-blue-600 underline"
+                                >
+                                  {showAllHistory ? "Show last only" : `Show all (${historyLines.length})`}
+                                </button>
+                              )}
+                            </div>
+                            <div className="whitespace-pre-line break-words">
+                              {showAllHistory ? history : historyLines[historyLines.length - 1]}
+                            </div>
+                          </div>
+                        )}
 
-                      {todo.photos?.length > 0 && (
-                        <div className="mt-3 flex flex-wrap gap-2">
-                          {todo.photos.map((photo, index) => (
-                            <button
-                              key={photo.id}
-                              type="button"
-                              onClick={() => openPhotoViewer(todo.photos, index)}
-                              className="focus:outline-none"
-                            >
-                              <img
-                                src={normalizePhotoUrl(photo.url)}
-                                alt={photo.name || "todo"}
-                                className="w-16 h-16 sm:w-20 sm:h-20 object-cover rounded border hover:opacity-90 cursor-pointer"
-                              />
+                        {todo.photos?.length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {todo.photos.map((photo, index) => (
+                              <button
+                                key={photo.id}
+                                type="button"
+                                onClick={() => openPhotoViewer(todo.photos, index)}
+                                className="focus:outline-none"
+                              >
+                                <img
+                                  src={normalizePhotoUrl(photo.url)}
+                                  alt={photo.name || "todo"}
+                                  className="w-16 h-16 sm:w-20 sm:h-20 object-cover rounded border hover:opacity-90 cursor-pointer"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap gap-4 pt-1">
+                          {!readOnly && (
+                            <button onClick={() => handleEdit(todo)} className="text-blue-600 text-sm font-medium">
+                              Edit
                             </button>
-                          ))}
+                          )}
+                          <button onClick={() => exportSingleTodoToPdf(todo)} className="text-purple-600 text-sm">
+                            Export PDF
+                          </button>
+                          {!readOnly && (
+                            <button onClick={() => handleDelete(todo.documentId)} className="text-red-600 text-sm ml-auto">
+                              Delete
+                            </button>
+                          )}
                         </div>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap gap-4 sm:gap-2 border-t pt-2 sm:border-0 sm:pt-0 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition shrink-0">
-                      <button
-                        onClick={() => exportSingleTodoToPdf(todo)}
-                        className="text-purple-600 text-sm"
-                      >
-                        Export PDF
-                      </button>
-                      {!readOnly && (
-                        <>
-                          <button
-                            onClick={() => handleEdit(todo)}
-                            className="text-blue-600 text-sm"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            onClick={() => handleDelete(todo.documentId)}
-                            className="text-red-600 text-sm"
-                          >
-                            Delete
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </li>
-              ))}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </div>
         );
