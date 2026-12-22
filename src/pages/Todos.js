@@ -62,7 +62,15 @@ export default function Todos() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTodoDocId, setEditingTodoDocId] = useState(null);
   const [error, setError] = useState(null);
-  const [approving, setApproving] = useState(null); // ToDo in the "Approve" dialog
+  const [approving, setApproving] = useState(null); // ToDos in the "Approve" dialog (array)
+  const [selected, setSelected] = useState({}); // review ToDo id -> ToDo, for bulk approve
+  const toggleSelected = (todo) =>
+    setSelected((sel) => {
+      const next = { ...sel };
+      if (next[todo.id]) delete next[todo.id];
+      else next[todo.id] = todo;
+      return next;
+    });
 
   const [currentPage, setCurrentPage] = useState(1);
   const ITEMS_PER_PAGE = 25;
@@ -344,17 +352,41 @@ export default function Todos() {
     }
   };
 
-  /** Manager review: approve (→ done) or return with a reason (→ in progress). */
-  const reviewTodo = async (todo, approve, checkNote = "") => {
-    let data = { position: "done" };
-    if (approve) {
-      const text = checkNote.trim();
+  /** Approve one or more ToDos (→ done) with the same "what was checked" note. */
+  const approveTodos = async (list, checkNote = "") => {
+    const text = checkNote.trim();
+    setError(null);
+    const failed = [];
+    for (const todo of list) {
       const note = `[${new Date().toLocaleString()}] ✔ Checked by ${currentUser?.username}${text ? `: ${text}` : ""}`;
-      data = {
+      const data = {
         position: "done",
         checkNote: text,
         descriptionHistory: todo.descriptionHistory ? `${todo.descriptionHistory}\n${note}` : note,
       };
+      try {
+        const res = await fetch(`${API_URL}/api/todos/${todo.documentId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ data }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } catch (err) {
+        failed.push(`${todo.title} (${err.message})`);
+      }
+    }
+    setApproving(null);
+    setSelected({});
+    if (failed.length) setError(`Could not approve: ${failed.join(", ")}`);
+    await fetchData();
+  };
+
+  /** Manager review: return with a reason (→ in progress). Approve opens the dialog. */
+  const reviewTodo = async (todo, approve) => {
+    let data;
+    if (approve) {
+      setApproving([todo]);
+      return;
     } else {
       const reason = window.prompt(`Why are you returning "${todo.title}"? (the assignee sees this)`);
       if (reason === null) return;
@@ -373,10 +405,9 @@ ${note}` : note,
         body: JSON.stringify({ data }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setApproving(null);
       await fetchData();
     } catch (err) {
-      setError(`Could not ${approve ? "approve" : "return"} the ToDo (${err.message}).`);
+      setError(`Could not return the ToDo (${err.message}).`);
     }
   };
 
@@ -645,9 +676,9 @@ ${note}` : note,
 
       {approving && (
         <ApproveDialog
-          todo={approving}
+          todos={approving}
           onCancel={() => setApproving(null)}
-          onApprove={(note) => reviewTodo(approving, true, note)}
+          onApprove={(note) => approveTodos(approving, note)}
         />
       )}
 
@@ -789,6 +820,29 @@ ${note}` : note,
               <span className={`inline-block w-2.5 h-2.5 rounded-full ${STATUS_DOT[status]}`} />
               {STATUS_LABEL[status]}
               <span className="font-normal">({sectionTodos.length})</span>
+              {status === "review" && isManager && (
+                <span className="ml-auto flex items-center gap-3 normal-case tracking-normal font-normal">
+                  <label className="flex items-center gap-1.5 cursor-pointer text-gray-600">
+                    <input
+                      type="checkbox"
+                      checked={sectionTodos.every((t) => selected[t.id])}
+                      onChange={(e) =>
+                        setSelected(e.target.checked ? Object.fromEntries(sectionTodos.map((t) => [t.id, t])) : {})
+                      }
+                    />
+                    Select all
+                  </label>
+                  {Object.keys(selected).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setApproving(Object.values(selected))}
+                      className="text-xs font-semibold bg-green-600 text-white rounded px-2.5 py-1 hover:bg-green-700"
+                    >
+                      ✓ Approve selected ({Object.keys(selected).length})
+                    </button>
+                  )}
+                </span>
+              )}
             </h3>
 
             <ul className="border rounded bg-white divide-y overflow-hidden">
@@ -816,6 +870,16 @@ ${note}` : note,
                       }}
                       className="flex items-center gap-3 px-3 py-2.5 cursor-pointer hover:bg-gray-50"
                     >
+                      {isManager && todo.position === "review" && (
+                        <input
+                          type="checkbox"
+                          className="shrink-0 w-4 h-4"
+                          checked={!!selected[todo.id]}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => toggleSelected(todo)}
+                          aria-label={`Select ${todo.title}`}
+                        />
+                      )}
                       <span
                         className={`shrink-0 w-2.5 h-2.5 rounded-full ${STATUS_DOT[todo.position] || STATUS_DOT.todo}`}
                         title={STATUS_LABEL[todo.position]}
@@ -833,7 +897,7 @@ ${note}` : note,
                         <div className="hidden sm:flex gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
-                            onClick={() => setApproving(todo)}
+                            onClick={() => setApproving([todo])}
                             className="text-xs font-semibold bg-green-600 text-white rounded px-2 py-1 hover:bg-green-700"
                           >
                             ✓ Approve
@@ -884,7 +948,7 @@ ${note}` : note,
                           <div className="flex sm:hidden gap-2">
                             <button
                               type="button"
-                              onClick={() => setApproving(todo)}
+                              onClick={() => setApproving([todo])}
                               className="text-xs font-semibold bg-green-600 text-white rounded px-3 py-1.5 hover:bg-green-700"
                             >
                               ✓ Approve
@@ -1316,7 +1380,7 @@ const CHECK_SUGGESTIONS = [
 ];
 
 /** Manager approval with a short "what was checked" note. */
-function ApproveDialog({ todo, onCancel, onApprove }) {
+function ApproveDialog({ todos, onCancel, onApprove }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -1337,9 +1401,21 @@ function ApproveDialog({ todo, onCancel, onApprove }) {
         >
           &times;
         </button>
-        <h2 className="text-xl font-semibold pr-8">Approve "{todo.title}"</h2>
+        <h2 className="text-xl font-semibold pr-8">
+          {todos.length === 1 ? `Approve "${todos[0].title}"` : `Approve ${todos.length} ToDos`}
+        </h2>
+        {todos.length > 1 && (
+          <ul className="text-xs text-gray-600 max-h-32 overflow-y-auto border rounded p-2 space-y-0.5">
+            {todos.map((t) => (
+              <li key={t.id} className="truncate">
+                • {t.title} <span className="text-gray-400">({t.assignee?.username || "Unassigned"})</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <p className="text-sm text-gray-600">
-          What did you check? The assignee sees this note under "Checked by manager".
+          What did you check? {todos.length > 1 ? "Every assignee" : "The assignee"} sees this note under "Checked by
+          manager".
         </p>
         <div className="flex flex-wrap gap-2">
           {CHECK_SUGGESTIONS.map((s) => (
